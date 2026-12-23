@@ -384,6 +384,7 @@ def gate_ci(
     baseline_scores: str = typer.Option("", help="JSON file: baseline per-item pass scores."),
     baseline_quality: float = typer.Option(0.90, help="Demo mode: baseline mock quality."),
     candidate_quality: float = typer.Option(0.70, help="Demo mode: candidate mock quality."),
+    n: int = typer.Option(200, help="Demo mode: scores per side."),
     margin: float = typer.Option(0.05, help="Tolerated quality drop."),
     alpha: float = typer.Option(0.05, help="Target false-decision rate."),
     method: str = typer.Option("normal", help="CI method: normal | hoeffding."),
@@ -394,8 +395,8 @@ def gate_ci(
         cand = _load_scores(candidate_scores)
         base = _load_scores(baseline_scores)
     else:
-        base = _demo_scores(baseline_quality, seed=1)
-        cand = _demo_scores(candidate_quality, seed=2)
+        base = _demo_scores(baseline_quality, seed=1, n=n)
+        cand = _demo_scores(candidate_quality, seed=2, n=n)
 
     d = release_decision(cand, base, margin=margin, alpha=alpha, method=method)
     color = {"ship": typer.colors.GREEN, "investigate": typer.colors.YELLOW, "block": typer.colors.RED}
@@ -500,8 +501,9 @@ def report(out: str = typer.Option("REPORT.md", help="Output markdown path.")) -
     n_by_type = Counter(it.task_type.value for it in ds.items)
 
     # Label efficiency headline.
-    preds, labels, theta = _pool(2000, 0.8, 0.6, 0.25, 0)
-    rows = run_label_efficiency(preds, labels, theta, [40, 80, 160, 320], repeats=100, seed=0)
+    # Same settings as `trustgate label-efficiency`, so both report the same number.
+    preds, labels, theta = _pool()
+    rows = run_label_efficiency(preds, labels, theta, [20, 40, 80, 160, 320], repeats=200, seed=0)
     cl = labels_to_reach(rows, 0.05, "random", "classical")
     pp = labels_to_reach(rows, 0.05, "random", "ppi")
     reduction = f"{100 * (cl - pp) / cl:.0f}%" if (cl and pp and cl > pp) else "n/a"
@@ -515,7 +517,7 @@ def report(out: str = typer.Option("REPORT.md", help="Output markdown path.")) -
 
     # Gate examples.
     block = release_decision(_demo_scores(0.60, 2), _demo_scores(0.95, 1), margin=0.05)
-    ship = release_decision(_demo_scores(0.90, 4), _demo_scores(0.90, 1), margin=0.08)
+    ship = release_decision(_demo_scores(0.90, 2, 800), _demo_scores(0.90, 1, 800), margin=0.05)
 
     md = f"""# TrustGate — Technical Report
 
@@ -541,9 +543,9 @@ To reach a ±0.05 confidence interval on the pass rate (random sampling, valid ~
 | classical (labels only) | {cl} |
 | **PPI (judge + labels)** | **{pp}** |
 
-**PPI reaches the same precision with {reduction} fewer human labels.** Uncertainty
-sampling tightens intervals further but *breaks* coverage (~0.02) — stratified sampling
-preserves both tightness and validity.
+**PPI reaches the same precision with {reduction} fewer human labels** in this simulation. The saving depends on how good
+the judge is. Uncertainty sampling *breaks* coverage (~0.02 at 160 labels); stratified
+sampling keeps it valid.
 
 ### 2. Judge trustworthiness (bias probes)
 | probe | biased judge | clean judge |
@@ -551,8 +553,8 @@ preserves both tightness and validity.
 | length-bias rate | {lb_biased:.2f} | {lb_clean:.2f} |
 | position-swap rate | {ps_biased:.2f} | ~0.00 |
 
-Pointwise judge↔human agreement stayed ~0.88 even for a badly biased judge — showing why
-ranking-level probes, not just agreement, are required.
+Both judges are simulated with known biases, so this shows the probes work, not how biased a
+real model is.
 
 ### 3. Risk-controlled release gate
 | scenario | verdict |
@@ -574,11 +576,11 @@ bounded below `alpha` (verified by simulation tests).
 | RAG evaluators | `trustgate rag-demo` | — |
 | Agent evaluators | `trustgate agent-demo` | — |
 
-Reproduce: `pip install -e ".[dev]" && pytest -q` (44 tests).
+Reproduce: `pip install -e ".[dev]" && pytest -q`.
 
 ## Go / No-Go
 **GO** — the system detects seeded regressions with bounded error, cuts required human
-labels by ~{reduction} via PPI, exposes judge bias its agreement score would hide, and gates
+labels by ~{reduction} via PPI, detects judge bias in simulation, and gates
 releases in CI. Remaining work before production: real human labels in place of the
 ground-truth oracle, a hosted/Ollama judge, and larger real corpora.
 """
